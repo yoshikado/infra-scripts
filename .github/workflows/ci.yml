@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ubuntu-autoinstall-iso/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "ubuntu-autoinstall-iso/**"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test ubuntu-autoinstall-iso on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso python3-yaml shellcheck
+
+      - name: Lint shell scripts (ShellCheck)
+        run: |
+          shellcheck ubuntu-autoinstall-iso/build.sh ubuntu-autoinstall-iso/tests/test_build.sh
+
+      - name: Run Python helper unit tests
+        run: |
+          python3 -m unittest discover -s ubuntu-autoinstall-iso/tests -v
+
+      - name: Run build.sh end-to-end & synthetic ISO tests
+        run: |
+          bash ubuntu-autoinstall-iso/tests/test_build.sh

@@ -1,0 +1,22 @@
+# Local worktrees & agent scratch
+.worktrees/
+.superpowers/
+
+# ISO build outputs & caches
+*.iso
+*.iso.part
+cache/
+out/
+
+# Local environment-specific configs & secrets (never commit; commit *.example.* instead)
+user-data.yaml
+meta-data
+.env
+.env.*
+*.local.*
+
+# Python / OS / editor artifacts
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
