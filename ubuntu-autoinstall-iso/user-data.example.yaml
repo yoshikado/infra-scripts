@@ -68,7 +68,7 @@ autoinstall:
     - ca-certificates
     - curl
 
-  # Install security updates during provisioning (`all`, `security`, or `none`).
+  # Install updates during provisioning (`all` or `security`).
   updates: security
 
   # Optional: uncomment to grant passwordless sudo for Ansible onboarding.

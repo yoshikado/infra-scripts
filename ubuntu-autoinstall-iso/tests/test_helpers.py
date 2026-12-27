@@ -120,6 +120,19 @@ class ValidateUserDataTests(unittest.TestCase):
         self.assertIs(ai["ssh"]["install-server"], True)
         self.assertIs(ai["ssh"]["allow-pw"], False)
         self.assertEqual(ai["shutdown"], "reboot")
+        self.assertNotIn("`none`", raw)
+
+    def test_validate_and_normalize_utf8_bom(self) -> None:
+        bom_bytes = b"\xef\xbb\xbf" + VALID_USER_DATA.replace("\n", "\r\n").encode("utf-8")
+        bom_path = self._write_temp(bom_bytes)
+        helpers.validate_user_data(str(bom_path))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dst = pathlib.Path(tmpdir) / "clean.yaml"
+            helpers.normalize_lf(str(bom_path), str(dst))
+            out = dst.read_bytes()
+            self.assertFalse(out.startswith(b"\xef\xbb\xbf"))
+            self.assertNotIn(b"\r", out)
+            self.assertTrue(out.startswith(b"#cloud-config\n"))
 
 
 class PatchGrubCfgTests(unittest.TestCase):

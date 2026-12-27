@@ -189,4 +189,80 @@ if find "$CACHE_DIR" -name '*.part' | grep -q .; then
 fi
 pass "test_iso_url_local_file_with_sha256_verify_and_mismatch"
 
+# 8. Output collision fails fast BEFORE downloading
+EARLY_SENTINEL="$TMP_ROOT/early-existing.iso"
+printf 'EARLY' > "$EARLY_SENTINEL"
+set +e
+EARLY_ERR="$("$BUILD_SH" --iso-url "file://$TMP_ROOT/nonexistent.iso" --skip-verify --user-data "$VALID_LF" --output "$EARLY_SENTINEL" 2>&1)"
+EARLY_RC=$?
+set -e
+[[ "$EARLY_RC" -ne 0 ]] || fail "early collision check should fail"
+assert_contains "$EARLY_ERR" "--force" "early collision should fail with --force before attempting download"
+pass "test_output_collision_fails_before_download"
+
+# 9. --sha256 and --skip-verify flag guards
+set +e
+ISO_BAD_SHA_ERR="$("$BUILD_SH" --iso "$SYNTH_ISO" --sha256 "$BAD_SHA" --user-data "$VALID_LF" --output "$TMP_ROOT/iso-bad-sha.iso" 2>&1)"
+rc_iso_bad_sha=$?
+SKIP_VER_ERR="$("$BUILD_SH" --version 24.04.4 --skip-verify --user-data "$VALID_LF" --output "$TMP_ROOT/skip-ver.iso" 2>&1)"
+rc_skip_ver=$?
+VER_SHA_ERR="$("$BUILD_SH" --version 24.04.4 --sha256 "$GOOD_SHA" --user-data "$VALID_LF" --output "$TMP_ROOT/ver-sha.iso" 2>&1)"
+rc_ver_sha=$?
+set -e
+[[ "$rc_iso_bad_sha" -ne 0 ]] || fail "--iso with mismatched --sha256 should fail"
+assert_contains "$ISO_BAD_SHA_ERR" "SHA256 mismatch" "--iso bad sha256 should report mismatch"
+[[ "$rc_skip_ver" -ne 0 ]] || fail "--version with --skip-verify should fail"
+assert_contains "$SKIP_VER_ERR" "--skip-verify" "disallowed --skip-verify should mention flag"
+[[ "$rc_ver_sha" -ne 0 ]] || fail "--version with --sha256 should fail"
+assert_contains "$VER_SHA_ERR" "--sha256" "disallowed --sha256 with --version should mention flag"
+"$BUILD_SH" --iso "$SYNTH_ISO" --sha256 "$GOOD_SHA" --user-data "$VALID_LF" --output "$TMP_ROOT/iso-good-sha.iso" >/dev/null
+[[ -f "$TMP_ROOT/iso-good-sha.iso" ]] || fail "--iso with matching --sha256 should succeed"
+pass "test_sha256_and_skip_verify_guards"
+
+# 10. SIGTERM runs cleanup trap and removes temporary output file
+SHIM_BIN="$TMP_ROOT/shim-bin"
+TERM_OUT_DIR="$TMP_ROOT/term-out"
+mkdir -p "$SHIM_BIN" "$TERM_OUT_DIR"
+REAL_XORRISO="$(command -v xorriso)"
+cat > "$SHIM_BIN/xorriso" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *"-outdev"* ]]; then
+  for arg in "\$@"; do
+    if [[ "\$arg" == *".tmp."* ]]; then
+      printf 'partial' > "\$arg"
+    fi
+  done
+  printf '%s\n' "\$\$" > "$TERM_OUT_DIR/shim.pid"
+  sleep 30 &
+  SLEEP_PID=\$!
+  trap 'kill "\$SLEEP_PID" 2>/dev/null || true; exit 143' TERM
+  wait "\$SLEEP_PID"
+  exit 0
+fi
+exec "$REAL_XORRISO" "\$@"
+EOF
+chmod +x "$SHIM_BIN/xorriso"
+
+PATH="$SHIM_BIN:$PATH" "$BUILD_SH" \
+  --iso "$SYNTH_ISO" \
+  --user-data "$VALID_LF" \
+  --output "$TERM_OUT_DIR/killed.iso" >/dev/null 2>&1 &
+BUILD_PID=$!
+
+for _ in $(seq 1 50); do
+  [[ -f "$TERM_OUT_DIR/shim.pid" ]] && break
+  sleep 0.1
+done
+[[ -f "$TERM_OUT_DIR/shim.pid" ]] || fail "xorriso shim did not reach repack phase"
+
+SHIM_PID="$(cat "$TERM_OUT_DIR/shim.pid")"
+kill -TERM "$BUILD_PID" "$SHIM_PID" 2>/dev/null || true
+set +e
+wait "$BUILD_PID"
+set -e
+if find "$TERM_OUT_DIR" -name '*.tmp.*' | grep -q .; then
+  fail "SIGTERM left behind temporary output file"
+fi
+pass "test_sigterm_cleans_up_temp_files"
+
 echo "All $PASS_COUNT build.sh tests passed."

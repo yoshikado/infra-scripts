@@ -29,6 +29,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 die() {
   echo "ERROR: $*" >&2
@@ -51,7 +53,7 @@ ISO Source (pick exactly one, unless --validate-only is set):
   --iso-url <url>         Custom/mirror ISO URL (requires --sha256 or --skip-verify).
 
 Options:
-  --sha256 <hash>         Expected 64-char SHA256 digest (used with --iso-url).
+  --sha256 <hash>         Expected 64-char SHA256 digest (for --iso or --iso-url).
   --skip-verify           Skip SHA256 verification (only allowed with --iso-url).
   --user-data <path>      Autoinstall YAML file (default: ./user-data.yaml).
   --meta-data <path>      Optional cloud-init meta-data file (empty if omitted).
@@ -191,25 +193,63 @@ elif [[ "$SOURCE_COUNT" -gt 1 ]]; then
   die "Specify only one of --iso, --version, or --iso-url"
 fi
 
+if [[ "$SKIP_VERIFY" == true && -z "$ISO_URL" ]]; then
+  die "--skip-verify is only allowed with --iso-url"
+fi
+
+if [[ -n "$EXPECTED_SHA256" && -n "$UBUNTU_VERSION" ]]; then
+  die "--sha256 cannot be combined with --version (official SHA256SUMS is always verified)"
+fi
+
+if [[ -n "$ISO_URL" && -z "$EXPECTED_SHA256" && "$SKIP_VERIFY" != true ]]; then
+  die "--iso-url requires either --sha256 <hash> or --skip-verify"
+fi
+
+if [[ -n "$UBUNTU_VERSION" && ! "$UBUNTU_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+  die "Invalid --version format '$UBUNTU_VERSION' (expected e.g. 24.04.4 or 26.04)"
+fi
+
 if [[ -n "$META_DATA" && ! -f "$META_DATA" ]]; then
   die "meta-data file not found: $META_DATA"
+fi
+
+# Determine expected source filename and output path BEFORE any downloads so
+# output-file collisions fail fast.
+ISO_FILENAME=""
+if [[ -n "$ISO_PATH" ]]; then
+  [[ -f "$ISO_PATH" ]] || die "Source ISO not found: $ISO_PATH"
+  ISO_FILENAME="$(basename "$ISO_PATH")"
+elif [[ -n "$UBUNTU_VERSION" ]]; then
+  ISO_FILENAME="ubuntu-${UBUNTU_VERSION}-live-server-amd64.iso"
+else
+  ISO_FILENAME="$(basename "${ISO_URL%%\?*}")"
+  [[ -n "$ISO_FILENAME" && "$ISO_FILENAME" != "/" ]] || die "Could not determine filename from --iso-url '$ISO_URL'"
+fi
+
+if [[ -z "$OUTPUT_PATH" ]]; then
+  BASE_NAME="${ISO_FILENAME%.iso}"
+  OUTPUT_PATH="./out/${BASE_NAME}-autoinstall.iso"
+fi
+
+if [[ -e "$OUTPUT_PATH" && "$FORCE" != true ]]; then
+  die "Output file already exists: '$OUTPUT_PATH' (pass --force to overwrite)"
 fi
 
 require_cmd xorriso "xorriso"
 
 SRC_ISO=""
 if [[ -n "$ISO_PATH" ]]; then
-  [[ -f "$ISO_PATH" ]] || die "Source ISO not found: $ISO_PATH"
+  if [[ -n "$EXPECTED_SHA256" ]]; then
+    require_cmd sha256sum "coreutils"
+    verify_sha256 "$ISO_PATH" "$EXPECTED_SHA256"
+    echo "Verified SHA256 for $ISO_PATH"
+  fi
   SRC_ISO="$ISO_PATH"
 elif [[ -n "$UBUNTU_VERSION" ]]; then
-  if [[ ! "$UBUNTU_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-    die "Invalid --version format '$UBUNTU_VERSION' (expected e.g. 24.04.4 or 26.04)"
-  fi
   require_cmd curl "curl ca-certificates"
   require_cmd sha256sum "coreutils"
 
   MAJOR_MINOR="$(echo "$UBUNTU_VERSION" | cut -d. -f1,2)"
-  ISO_FILENAME="ubuntu-${UBUNTU_VERSION}-live-server-amd64.iso"
   BASE_URL="https://releases.ubuntu.com/${MAJOR_MINOR}"
   CACHED_ISO="${CACHE_DIR}/${ISO_FILENAME}"
   CACHED_SUMS="${CACHE_DIR}/SHA256SUMS-${MAJOR_MINOR}"
@@ -226,14 +266,8 @@ elif [[ -n "$UBUNTU_VERSION" ]]; then
   echo "Verified SHA256 for $CACHED_ISO"
   SRC_ISO="$CACHED_ISO"
 else
-  # --iso-url
-  if [[ -z "$EXPECTED_SHA256" && "$SKIP_VERIFY" != true ]]; then
-    die "--iso-url requires either --sha256 <hash> or --skip-verify"
-  fi
   require_cmd curl "curl ca-certificates"
-  ISO_BASENAME="$(basename "${ISO_URL%%\?*}")"
-  [[ -n "$ISO_BASENAME" && "$ISO_BASENAME" != "/" ]] || die "Could not determine filename from --iso-url '$ISO_URL'"
-  CACHED_ISO="${CACHE_DIR}/${ISO_BASENAME}"
+  CACHED_ISO="${CACHE_DIR}/${ISO_FILENAME}"
   if [[ ! -f "$CACHED_ISO" ]]; then
     download_file "$ISO_URL" "$CACHED_ISO"
   else
@@ -245,15 +279,6 @@ else
     echo "Verified SHA256 for $CACHED_ISO"
   fi
   SRC_ISO="$CACHED_ISO"
-fi
-
-if [[ -z "$OUTPUT_PATH" ]]; then
-  BASE_NAME="$(basename "$SRC_ISO" .iso)"
-  OUTPUT_PATH="./out/${BASE_NAME}-autoinstall.iso"
-fi
-
-if [[ -e "$OUTPUT_PATH" && "$FORCE" != true ]]; then
-  die "Output file already exists: '$OUTPUT_PATH' (pass --force to overwrite)"
 fi
 
 mkdir -p "$(dirname "$OUTPUT_PATH")"

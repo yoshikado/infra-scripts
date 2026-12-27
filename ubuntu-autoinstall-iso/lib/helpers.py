@@ -50,7 +50,7 @@ def validate_user_data(path: str) -> None:
     if not file_path.is_file():
         raise ValueError(f"user-data file not found: {path}")
 
-    raw_text = file_path.read_text(encoding="utf-8")
+    raw_text = file_path.read_text(encoding="utf-8-sig")
     lines = raw_text.splitlines()
     if not lines or lines[0].strip() != "#cloud-config":
         raise ValueError(
@@ -127,8 +127,10 @@ def parse_sha256sums(content: str, filename: str) -> str:
 
 
 def normalize_lf(src_path: str, dst_path: str) -> None:
-    """Copy src_path to dst_path with CRLF normalized to LF."""
+    """Copy src_path to dst_path stripping optional UTF-8 BOM and converting CRLF to LF."""
     data = pathlib.Path(src_path).read_bytes()
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
     normalized = data.replace(b"\r\n", b"\n")
     pathlib.Path(dst_path).write_bytes(normalized)
 
